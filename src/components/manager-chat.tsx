@@ -25,10 +25,21 @@ export default function ManagerChat({homeId='',homeName,allowed=false,demo=false
     event.preventDefault();if(busy||!allowed||demo||!confirmed||!prompt.trim()||!supabase)return;
     const text=prompt.trim();const history=messages.slice(-8).map(m=>({...m,text:m.text.slice(0,6000)}));
     setBusy(true);setError('');setStatus('Connecting to Dawit…');setActivity([]);setDelegations(0);setRecordsUsed(null);setEvidenceUsed(null);
-    const controller=new AbortController();request.current=controller;let gotResult=false;
+    const controller=new AbortController();request.current=controller;
+    // The Edge Function runs under a platform wall-clock limit: a long
+    // run can be cut off mid-stream with no result and no error event.
+    // Retry once after a silent cut-off only — auth, budget and
+    // validation errors fail at once. The server enforces a 30-second
+    // cooldown between a user's requests, so the retry waits until
+    // that window has passed since the first attempt started; a long
+    // cut-off run has already cleared it.
+    const startedAt=Date.now();let gotResult=false;
+    const waitForRetry=(ms:number)=>new Promise<void>((resolve,reject)=>{if(ms<=0){resolve();return;}const onAbort=()=>{clearTimeout(timer);reject(new DOMException('Request stopped.','AbortError'));};const timer=setTimeout(()=>{controller.signal.removeEventListener('abort',onAbort);resolve();},ms);controller.signal.addEventListener('abort',onAbort,{once:true});});
     try{
       const {data:{session}}=await supabase.auth.getSession();
       if(!session)throw new Error('Sign in to CareFlow again.');
+      for(let attempt=0;attempt<2&&!gotResult;attempt++){
+      if(attempt>0){setActivity([]);setDelegations(0);setRecordsUsed(null);setEvidenceUsed(null);setStatus('The first attempt was cut off before Dawit finished. Retrying…');await waitForRetry(31000-(Date.now()-startedAt));}
       const response=await fetch(`${process.env.NEXT_PUBLIC_SUPABASE_URL||reviewAuth.url}/functions/v1/careflow-manager`,{method:'POST',headers:{Authorization:`Bearer ${session.access_token}`,apikey:process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY||reviewAuth.publishableKey,'Content-Type':'application/json'},body:JSON.stringify({homeId,message:text,history,fictionalOnly:true}),signal:controller.signal,cache:'no-store'});
       if(!response.ok){const body=await response.json().catch(()=>({}));throw new Error(typeof body.error==='string'?body.error:`Manager connection failed (${response.status}).`);}
       if(!response.body)throw new Error('No response stream was returned.');
@@ -43,8 +54,11 @@ export default function ManagerChat({homeId='',homeName,allowed=false,demo=false
           if(item.evidenceUsed&&typeof item.evidenceUsed==='object'&&Number.isFinite(Number(item.evidenceUsed.requested)))setEvidenceUsed({requested:Number(item.evidenceUsed.requested),read:Number(item.evidenceUsed.read)||0,totalChars:Number(item.evidenceUsed.totalChars)||0,truncated:item.evidenceUsed.truncated===true,totalUnique:Number.isFinite(Number(item.evidenceUsed.totalUnique))?Number(item.evidenceUsed.totalUnique):undefined,unavailable:Array.isArray(item.evidenceUsed.unavailable)?item.evidenceUsed.unavailable.filter((u: unknown): u is {title: string; reason?: unknown}=>typeof u==='object'&&u!==null&&typeof (u as {title?: unknown}).title==='string').map((u: {title: string; reason?: unknown})=>({title:u.title,reason:typeof u.reason==='string'?u.reason:'Evidence contents were not read.'})):[]});
         }
       }
-      try{while(true){const {value,done}=await reader.read();if(done)break;size+=value.byteLength;if(size>200000)throw new Error('Response exceeded the display limit.');buffer+=decoder.decode(value,{stream:true});let at;while((at=buffer.indexOf('\n'))!==-1){accept(buffer.slice(0,at));buffer=buffer.slice(at+1);}}buffer+=decoder.decode();if(buffer.trim())accept(buffer);if(!gotResult)throw new Error('The response ended before the manager completed its review.');}
+      try{while(true){const {value,done}=await reader.read();if(done)break;size+=value.byteLength;if(size>200000)throw new Error('Response exceeded the display limit.');buffer+=decoder.decode(value,{stream:true});let at;while((at=buffer.indexOf('\n'))!==-1){accept(buffer.slice(0,at));buffer=buffer.slice(at+1);}}buffer+=decoder.decode();if(buffer.trim())accept(buffer);}
       finally{await reader.cancel().catch(()=>{});reader.releaseLock();}
+      if(!gotResult&&attempt===0)continue;
+      if(!gotResult)throw new Error('The response ended before the manager completed its review.');
+      }
     }catch(e){if(controller.signal.aborted)setStatus('Request stopped. No external action was requested.');else{setError(e instanceof Error?e.message:'Unable to reach the manager.');setStatus('');}}
     finally{setBusy(false);request.current=null;}
   }
