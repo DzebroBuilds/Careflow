@@ -40,6 +40,19 @@ export const MUSE_MODELS = {
   complex: 'muse-wonder-1.0',
 };
 
+// The combine step is capped well below the old 6,000 output tokens:
+// a long Wonder combine was the long pole in the runs the platform
+// cut off mid-stream (Supabase Edge Functions terminate the worker
+// past their wall-clock limit, which closes the reply stream with no
+// result and no error event). Wonder is reserved for genuinely long,
+// complex prompts; a routine whole-home review — even with four
+// specialists — combines on Spark.
+export const COMBINE_MAX_OUTPUT_TOKENS = 4000;
+export const COMPLEX_PROMPT_LENGTH = 2000;
+export function isComplexReview(message) {
+  return typeof message === 'string' && message.length > COMPLEX_PROMPT_LENGTH;
+}
+
 // Token budgets are configurable via the Edge Function environment.
 // Defaults: 200,000 tokens per user per day, 2,000,000 per user per month.
 // Set CAREFLOW_AI_DAILY_TOKEN_LIMIT / CAREFLOW_AI_MONTHLY_TOKEN_LIMIT
@@ -542,7 +555,7 @@ export async function runManager(client, input, emit=(value)=>{void value;}, sig
     const clinicalNote = clinical
       ? 'Clinical question detected: route all treatment, dosing, and diagnosis decisions to a licensed clinician. Do not provide treatment advice. Flag documentation gaps only, and state that a clinician must decide.'
       : null;
-    const isComplex = specialists.length >= 3 || input.message.length > 2000;
+    const isComplex = isComplexReview(input.message);
     const combine = await callMuseResponse(client, {
       model: isComplex ? MUSE_MODELS.complex : MUSE_MODELS.manager,
       instructions: managerInstructions,
@@ -557,7 +570,7 @@ export async function runManager(client, input, emit=(value)=>{void value;}, sig
         evidenceUsed,
       }),
       signal: combined,
-      maxOutputTokens: 6000,
+      maxOutputTokens: COMBINE_MAX_OUTPUT_TOKENS,
     });
     addUsage(combine.usage);
     if (!combine.text.trim()) throw new Error('The manager did not return a completed answer.');

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {validateManagerInput,managerInstructions,team,cleanupSession,selectSpecialists,isClinicalQuestion,checkBudget,extractUsage,runManager,MUSE_MODELS,MUSE_BASE_URL,selectRecords,buildRecordContext,recordsForSpecialist,summarizeRecords,selectEvidenceRecords,buildEvidenceContext,summarizeEvidence,MAX_EVIDENCE_FILES_PER_TURN,RECORD_CONTEXT_LIMIT,NO_RECORDS_CONTEXT} from '../supabase/functions/careflow-manager/manager.mjs';
+import {validateManagerInput,managerInstructions,team,cleanupSession,selectSpecialists,isClinicalQuestion,checkBudget,extractUsage,runManager,MUSE_MODELS,MUSE_BASE_URL,selectRecords,buildRecordContext,recordsForSpecialist,summarizeRecords,selectEvidenceRecords,buildEvidenceContext,summarizeEvidence,MAX_EVIDENCE_FILES_PER_TURN,RECORD_CONTEXT_LIMIT,NO_RECORDS_CONTEXT,isComplexReview,COMBINE_MAX_OUTPUT_TOKENS} from '../supabase/functions/careflow-manager/manager.mjs';
 const valid={homeId:'11111111-1111-4111-8111-111111111111',message:' Review a fictional scenario. ',fictionalOnly:true,history:[]};
 test('manager input requires fictional acknowledgement, valid home, bounded prompt and unprivileged history',()=>{
   assert.equal(validateManagerInput(valid).message,'Review a fictional scenario.');
@@ -245,11 +245,40 @@ test('runManager reports record context unavailable when the records query faile
   const client=mockDocumentClient();
   const result=await runManager(client,{homeId:valid.homeId,message:'Review the whole fictional home.',history:[]},()=>{},undefined,[],{recordsAvailable:false});
   assert.equal(result.recordsUsed.available,false);
-  // Whole-home review routes to all four specialists, so the combine
-  // call uses Wonder (complex), not Spark (manager) — see manager.mjs
-  // `isComplex = specialists.length >= 3`.
-  const combineCall=client.calls.find((c)=>c.model===MUSE_MODELS.manager||c.model===MUSE_MODELS.complex);
+  // A whole-home review routes to all four specialists, but the
+  // combine still uses Spark (manager): Wonder is reserved for long
+  // prompts over 2,000 characters, not for specialist count — the
+  // Wonder combine was the long pole in the runs cut off mid-stream.
+  const combineCall=client.calls.find((c)=>c.model===MUSE_MODELS.manager);
+  assert.ok(combineCall,'whole-home review combines on Spark');
   assert.equal(JSON.parse(combineCall.input).context,NO_RECORDS_CONTEXT);
+});
+test('isComplexReview reserves Wonder for long prompts only',()=>{
+  assert.equal(isComplexReview('Review the whole fictional home.'),false);
+  assert.equal(isComplexReview('x'.repeat(2000)),false);
+  assert.equal(isComplexReview('x'.repeat(2001)),true);
+  assert.equal(isComplexReview(''),false);
+  assert.equal(isComplexReview(undefined),false);
+});
+test('runManager combines a long prompt on Wonder with a capped output',async()=>{
+  const client=mockDocumentClient();
+  const longMessage=`Review the whole fictional home in detail. ${'Fictional record detail. '.repeat(120)}`;
+  assert.ok(longMessage.length>2000,'fixture prompt is long enough to be complex');
+  const result=await runManager(client,{homeId:valid.homeId,message:longMessage,history:[]},()=>{},undefined,fixtureRecords());
+  assert.match(result.reply,/Combined plan/);
+  const combineCall=client.calls.find((c)=>c.model===MUSE_MODELS.complex);
+  assert.ok(combineCall,'long prompt combines on Wonder');
+  assert.equal(combineCall.max_output_tokens,COMBINE_MAX_OUTPUT_TOKENS);
+  assert.equal(COMBINE_MAX_OUTPUT_TOKENS,4000);
+});
+test('runManager combines a whole-home review on Spark with a capped output',async()=>{
+  const client=mockDocumentClient();
+  const result=await runManager(client,{homeId:valid.homeId,message:'Review the whole fictional home.',history:[]},()=>{},undefined,fixtureRecords());
+  assert.equal(result.delegations,4);
+  const combineCall=client.calls.find((c)=>c.model===MUSE_MODELS.manager);
+  assert.ok(combineCall,'whole-home review combines on Spark');
+  assert.equal(combineCall.max_output_tokens,COMBINE_MAX_OUTPUT_TOKENS);
+  assert.ok(!client.calls.some((c)=>c.model===MUSE_MODELS.complex),'Wonder is not used for a short whole-home review');
 });
 
 // ---------------------------------------------------------------------------
