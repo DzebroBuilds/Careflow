@@ -90,7 +90,7 @@ Deno.serve(async(req:Request)=>{
       let evidence:unknown[]=[];
       try{
         const selection=selectRecords(records,input.message);
-        for(const target of selectEvidenceRecords(selection)){
+        for(const target of selectEvidenceRecords(selection,input.message)){
           try{
             const {data:file,error:fileError}=await db.storage.from('evidence').download(target.evidence_path);
             if(fileError||!file)throw fileError||new Error('Evidence file could not be downloaded.');

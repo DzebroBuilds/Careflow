@@ -172,31 +172,39 @@ function normalizeRecord(record) {
 //   serializes at most ~12,000 characters via buildRecordContext().
 // Returns { included, total, truncated, byCategory, byStatus } where the
 // counts describe the home's full record set, not just the selection.
+// Score one record against a manager prompt: keyword overlap with
+// the message (category, title, status, assignee words), plus overdue
+// and due-soon bonuses on a broad review. Shared by selectRecords()
+// and selectEvidenceRecords() so the files read in a turn are the
+// ones the question is actually about, not just the most overdue.
+export function scoreRecord(record, message) {
+  const text = typeof message === 'string' ? message.toLowerCase() : '';
+  const words = new Set(text.split(/[^a-z0-9]+/).filter(Boolean));
+  const broad = /\b(review|priorities|priority|prepare|weekly|monthly|all|whole home|overview)\b/.test(text);
+  let score = 0;
+  const category = (record.category || '').toLowerCase();
+  const title = (record.title || '').toLowerCase();
+  const status = (record.status || '').toLowerCase();
+  const assignee = (record.assignee || '').toLowerCase();
+  if (category && (text.includes(category) || category.split(/[^a-z0-9]+/).some((w) => w.length > 2 && words.has(w)))) score += 3;
+  const titleWords = title.split(/[^a-z0-9]+/).filter((w) => w.length > 3);
+  for (const w of titleWords) if (words.has(w)) score += 2;
+  if (status && text.includes(status)) score += 2;
+  if (text.includes('overdue') && isOverdueRecord(record)) score += 3;
+  if (text.includes('due') && isDueSoonRecord(record)) score += 2;
+  if (assignee && assignee.split(/[^a-z0-9]+/).some((w) => w.length > 2 && words.has(w))) score += 2;
+  if (!record.evidence_name && (text.includes('evidence') || text.includes('missing'))) score += 2;
+  if (broad && isOverdueRecord(record)) score += 3;
+  if (broad && isDueSoonRecord(record)) score += 2;
+  return score;
+}
+
 export function selectRecords(records, message, limit = RECORD_CONTEXT_LIMIT) {
   const list = Array.isArray(records) ? records.filter((r) => r && typeof r === 'object') : [];
   const summary = summarizeRecords(list);
   const text = typeof message === 'string' ? message.toLowerCase() : '';
-  const words = new Set(text.split(/[^a-z0-9]+/).filter(Boolean));
-  const broad = /\b(review|priorities|priority|prepare|weekly|monthly|all|whole home|overview)\b/.test(text);
   const wantsAll = /\ball\b/.test(text);
-  const scored = list.map((record) => {
-    let score = 0;
-    const category = (record.category || '').toLowerCase();
-    const title = (record.title || '').toLowerCase();
-    const status = (record.status || '').toLowerCase();
-    const assignee = (record.assignee || '').toLowerCase();
-    if (category && (text.includes(category) || category.split(/[^a-z0-9]+/).some((w) => w.length > 2 && words.has(w)))) score += 3;
-    const titleWords = title.split(/[^a-z0-9]+/).filter((w) => w.length > 3);
-    for (const w of titleWords) if (words.has(w)) score += 2;
-    if (status && text.includes(status)) score += 2;
-    if (text.includes('overdue') && isOverdueRecord(record)) score += 3;
-    if (text.includes('due') && isDueSoonRecord(record)) score += 2;
-    if (assignee && assignee.split(/[^a-z0-9]+/).some((w) => w.length > 2 && words.has(w))) score += 2;
-    if (!record.evidence_name && (text.includes('evidence') || text.includes('missing'))) score += 2;
-    if (broad && isOverdueRecord(record)) score += 3;
-    if (broad && isDueSoonRecord(record)) score += 2;
-    return { record, score };
-  });
+  const scored = list.map((record) => ({ record, score: scoreRecord(record, message) }));
   let chosen;
   if (wantsAll) {
     chosen = [...scored].sort((a, b) => (a.record.due_date || '9999').localeCompare(b.record.due_date || '9999') || a.record.title.localeCompare(b.record.title));
@@ -275,28 +283,49 @@ export function buildRecordContext(selection) {
 
 export const MAX_EVIDENCE_FILES_PER_TURN = 3;
 
-// Pick which selected records' evidence files to read this turn:
-// records with an evidence file, overdue first, then due soon, then
-// by due date. Returns [{ id, title, evidence_path, evidence_name }].
-export function selectEvidenceRecords(selection, limit = MAX_EVIDENCE_FILES_PER_TURN) {
+// Pick which selected records' evidence files to read this turn.
+// Ranked by relevance to the question first (the same score
+// selectRecords() uses), then overdue, then due soon, then by due
+// date — so the file the question is about is read instead of the
+// most overdue file. Records sharing one evidence file are read
+// once: the highest-ranked record stands for the file, so one file
+// cannot consume all three slots. Returns
+// [{ id, title, evidence_path, evidence_name }].
+export function selectEvidenceRecords(selection, message = '', limit = MAX_EVIDENCE_FILES_PER_TURN) {
   const included = Array.isArray(selection?.included) ? selection.included : [];
   const withEvidence = included.filter((r) => r && r.evidence_path && r.evidence_name);
   const rank = (r) => (isOverdueRecord(r) ? 0 : isDueSoonRecord(r) ? 1 : 2);
-  return withEvidence
+  const ranked = withEvidence
     .slice()
-    .sort((a, b) => rank(a) - rank(b) || (a.due_date || '9999').localeCompare(b.due_date || '9999') || String(a.title || '').localeCompare(String(b.title || '')))
-    .slice(0, limit)
-    .map((r) => ({ id: r.id, title: r.title, evidence_path: r.evidence_path, evidence_name: r.evidence_name }));
+    .map((r) => ({ record: r, score: scoreRecord(r, message) }))
+    .sort((a, b) => b.score - a.score || rank(a.record) - rank(b.record) || (a.record.due_date || '9999').localeCompare(b.record.due_date || '9999') || String(a.record.title || '').localeCompare(String(b.record.title || '')));
+  const seen = new Set();
+  const picked = [];
+  for (const { record } of ranked) {
+    if (seen.has(record.evidence_path)) continue;
+    seen.add(record.evidence_path);
+    picked.push(record);
+    if (picked.length >= limit) break;
+  }
+  return picked.map((r) => ({ id: r.id, title: r.title, evidence_path: r.evidence_path, evidence_name: r.evidence_name }));
 }
 
 // Summarize what happened when evidence files were read, for the
 // reply payload and the chat UI. Counts only — never file text.
-export function summarizeEvidence(evidence) {
+// `selection` is the record selection the files were picked from:
+// totalUnique counts the unique evidence files among the records
+// reviewed this turn, so the chat line can say how many of those
+// files were actually read instead of implying every file in the
+// home was read. Without a selection it is 0.
+export function summarizeEvidence(evidence, selection) {
   const list = Array.isArray(evidence) ? evidence : [];
   const read = list.filter((e) => e?.status === 'ok');
+  const included = Array.isArray(selection?.included) ? selection.included : [];
+  const totalUnique = new Set(included.filter((r) => r && r.evidence_path && r.evidence_name).map((r) => r.evidence_path)).size;
   return {
     requested: list.length,
     read: read.length,
+    totalUnique,
     totalChars: read.reduce((sum, e) => sum + (typeof e?.text === 'string' ? e.text.length : 0), 0),
     truncated: read.some((e) => e?.truncated === true),
     unavailable: list.filter((e) => e && e.status !== 'ok').map((e) => ({ title: e.title || '(untitled record)', reason: e.reason || 'Evidence contents were not read.' })),
@@ -311,7 +340,7 @@ export function summarizeEvidence(evidence) {
 export function buildEvidenceContext(evidence) {
   const list = Array.isArray(evidence) ? evidence : [];
   if (!list.length) return '';
-  const lines = [`Evidence contents read for this home: ${list.length} file${list.length === 1 ? '' : 's'} attempted (at most ${MAX_EVIDENCE_FILES_PER_TURN} per turn).`];
+  const lines = [`Evidence contents read for this home: ${list.length} unique file${list.length === 1 ? '' : 's'} attempted (at most ${MAX_EVIDENCE_FILES_PER_TURN} per turn).`];
   for (const item of list) {
     const title = oneLine(item?.title) || '(untitled record)';
     const name = oneLine(item?.evidence_name) || 'evidence file';
@@ -457,7 +486,7 @@ export async function runManager(client, input, emit=(value)=>{void value;}, sig
     // 3 selected records. Dawit and Meron receive them; other
     // specialists receive record metadata only.
     const evidence = Array.isArray(options.evidence) ? options.evidence : [];
-    const evidenceUsed = summarizeEvidence(evidence);
+    const evidenceUsed = summarizeEvidence(evidence, selection);
     const evidenceContext = buildEvidenceContext(evidence);
     const recordsUsed = selection
       ? { total: selection.total, included: selection.included.length, truncated: selection.truncated, available: true }
