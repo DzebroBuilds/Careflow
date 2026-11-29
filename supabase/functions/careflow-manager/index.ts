@@ -1,6 +1,7 @@
 import OpenAI from 'npm:openai@7.32.0';
 import { createClient } from 'npm:@supabase/supabase-js@2.117.3';
-import { runManager, validateManagerInput, checkBudget, MUSE_BASE_URL, MUSE_MODELS, DEFAULT_DAILY_TOKEN_LIMIT, DEFAULT_MONTHLY_TOKEN_LIMIT } from './manager.mjs';
+import { runManager, validateManagerInput, checkBudget, selectRecords, selectEvidenceRecords, MUSE_BASE_URL, MUSE_MODELS, DEFAULT_DAILY_TOKEN_LIMIT, DEFAULT_MONTHLY_TOKEN_LIMIT } from './manager.mjs';
+import { extractEvidenceText, mimeTypeForEvidenceName } from './evidence-text.mjs';
 
 const allowedOrigin='https://dzebrobuilds.github.io';
 const cors={'Access-Control-Allow-Origin':allowedOrigin,'Access-Control-Allow-Headers':'authorization,apikey,content-type,x-client-info','Access-Control-Allow-Methods':'POST,OPTIONS','Vary':'Origin'};
@@ -63,19 +64,44 @@ Deno.serve(async(req:Request)=>{
       // Document review (v1, read-only record metadata): load this
       // home's records with the caller's own Supabase client, so RLS
       // still applies — never a service-role bypass, never another
-      // home's records. Only metadata columns are selected; evidence
-      // file contents are never loaded. (The records table has no
+      // home's records. Only metadata columns are selected here;
+      // evidence file contents are loaded separately below (v2),
+      // for at most 3 selected records. (The records table has no
       // created_at column — updated_at is selected instead.)
       // If this query fails, the turn continues WITHOUT record context
       // rather than failing: runManager falls back to the prompt-only
       // context and the manager says so in its reply.
       let records=[];let recordsAvailable=true;
       try{
-        const {data:recordRows,error:recordsError}=await db.from('records').select('id,title,category,status,assignee,due_date,evidence_name,notes,updated_at').eq('home_id',input.homeId).order('due_date',{ascending:true}).limit(200);
+        const {data:recordRows,error:recordsError}=await db.from('records').select('id,title,category,status,assignee,due_date,evidence_name,evidence_path,notes,updated_at').eq('home_id',input.homeId).order('due_date',{ascending:true}).limit(200);
         if(recordsError)throw recordsError;
         records=Array.isArray(recordRows)?recordRows:[];
       }catch(e){console.error('careflow-manager records query failed',e instanceof Error?e.message:String(e));records=[];recordsAvailable=false;emit({type:'status',text:'Record context is unavailable for this home, so Dawit is reviewing from your prompt only.'});}
-      const result=await runManager(client,input,emit,req.signal,records,{recordsAvailable});
+      // Evidence contents (v2, read-only, on demand): for up to 3
+      // selected records with an evidence file, download the file
+      // with the caller's own Supabase client, so storage RLS still
+      // applies — never a service-role bypass, never another home's
+      // files — and extract bounded plain text (PDF text layer / TXT;
+      // images are reported unread, OCR is not in v1). A file that
+      // cannot be downloaded or read is reported as unavailable and
+      // the turn continues; an evidence error never fails the reply.
+      // Extracted text is not stored: it lives only in this turn's
+      // manager context, and only token counts are logged below.
+      let evidence:unknown[]=[];
+      try{
+        const selection=selectRecords(records,input.message);
+        for(const target of selectEvidenceRecords(selection)){
+          try{
+            const {data:file,error:fileError}=await db.storage.from('evidence').download(target.evidence_path);
+            if(fileError||!file)throw fileError||new Error('Evidence file could not be downloaded.');
+            const bytes=new Uint8Array(await file.arrayBuffer());
+            const extraction=await extractEvidenceText(bytes,mimeTypeForEvidenceName(target.evidence_name)||file.type||'');
+            evidence.push({recordId:target.id,title:target.title,evidence_name:target.evidence_name,...extraction});
+          }catch(e){console.error('careflow-manager evidence read failed',target.evidence_name,e instanceof Error?e.message:String(e));evidence.push({recordId:target.id,title:target.title,evidence_name:target.evidence_name,status:'unavailable',pages:0,text:'',chars:0,truncated:false,reason:'Evidence file could not be downloaded.'});}
+        }
+        if(evidence.some((e)=> (e as {status?:string}).status!=='ok'))emit({type:'status',text:'Some evidence contents could not be read, so Dawit is reviewing those records from their titles only.'});
+      }catch(e){console.error('careflow-manager evidence selection failed',e instanceof Error?e.message:String(e));evidence=[];}
+      const result=await runManager(client,input,emit,req.signal,records,{recordsAvailable,evidence});
       // Log token counts only — never prompts, history, or replies.
       // Best-effort: a logging failure must not fail the reply.
       try{
