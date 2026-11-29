@@ -30,6 +30,37 @@ export const MAX_EVIDENCE_TEXT_CHARS = 3000;
 
 const IMAGE_MIME_TYPES = new Set(['image/png', 'image/jpeg']);
 
+// Words that appear in almost any real English document. A long
+// extraction with almost none of them is not readable prose — it is
+// glyph soup from a PDF whose font encoding has no text mapping —
+// so it is reported as unreadable rather than quoted as if read.
+// Short texts are never flagged: a short file cannot prove itself
+// unreadable this way.
+const COMMON_WORDS = new Set(('the of and to in a is that it was for on are as with his they at be this have from or one had by but not what all were we when your can said there use an each which she do how their if will up other about out many then them these so some her would make like him into time has look two more write go see number no way could people my than first water been call who its now find long down day did get come made may part over new sound take only little work know place year live me back give most very after our just name good man think say great where help through much before line right too old any same tell boy follow came want show also around form three small set put end does another well large must big even such because turn here why ask went men read need land different home us move try kind hand picture again change off play spell air away animal house point page letter mother answer found study still learn should world high every near add food between own below country plant last school father keep tree never start city earth eye light thought head under story saw left few while along might close something seem next hard open example begin life always those both paper together got group often run date completed training certificate record review plan resident staff test data').split(/\s+/));
+
+function isLegibleText(text) {
+  const tokens = String(text ?? '').split(/\s+/).filter(Boolean);
+  if (tokens.length < 20) return true;
+  const clean = (token) => token.toLowerCase().replace(/^[^a-z0-9]+|[^a-z0-9]+$/g, '');
+  let common = 0;
+  let letters = 0;
+  let vowels = 0;
+  for (const token of tokens) {
+    if (COMMON_WORDS.has(clean(token))) common++;
+    for (const ch of clean(token)) {
+      if (ch >= 'a' && ch <= 'z') {
+        letters++;
+        if ('aeiou'.includes(ch)) vowels++;
+      }
+    }
+  }
+  if (letters === 0) return false;
+  // Unreadable only when both signals fail: almost no common words
+  // and far fewer vowels than English prose carries. A drug list or
+  // a table of names still has ordinary vowels, so it stays legible.
+  return !(common / tokens.length < 0.05 && vowels / letters < 0.28);
+}
+
 export function mimeTypeForEvidenceName(name) {
   const lower = typeof name === 'string' ? name.toLowerCase() : '';
   if (lower.endsWith('.pdf')) return 'application/pdf';
@@ -221,6 +252,9 @@ export async function extractEvidenceText(bytes, mimeType) {
     const { text, pages } = await extractPdfText(bytes);
     if (!text) {
       return { status: 'empty', mimeType: 'application/pdf', pages, text: '', chars: 0, truncated: false, reason: 'The PDF has no extractable text layer (it may be a scanned image).' };
+    }
+    if (!isLegibleText(text)) {
+      return { status: 'unreadable', mimeType: 'application/pdf', pages, text: '', chars: 0, truncated: false, reason: 'The PDF text layer could not be read as legible text (it may use an unsupported font encoding).' };
     }
     const truncated = text.length > MAX_EVIDENCE_TEXT_CHARS;
     return { status: 'ok', mimeType: 'application/pdf', pages, text: truncated ? text.slice(0, MAX_EVIDENCE_TEXT_CHARS) : text, chars: text.length, truncated };

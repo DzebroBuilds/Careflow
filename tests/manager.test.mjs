@@ -273,6 +273,28 @@ test('selectEvidenceRecords picks overdue evidence first and caps at three files
   const many = selectEvidenceRecords({ included: Array.from({ length: 8 }, (_, i) => ({ id: `e${i}`, title: `Evidence record ${i}`, category: 'Residents', status: 'Open', assignee: 'Owner', due_date: dayOffset(1), evidence_name: `file-${i}.pdf`, evidence_path: `home/e${i}/file-${i}.pdf` })) });
   assert.equal(many.length, 3);
 });
+test('selectEvidenceRecords reads the file the question is about before overdue files', () => {
+  const overdueUnrelated = { id: 'o1', title: 'Review emergency drill evidence', category: 'Inspection binder', status: 'Open', assignee: 'Owner', due_date: dayOffset(-3), evidence_name: 'drill.pdf', evidence_path: 'home/o1/drill.pdf' };
+  const dueSoonTraining = { id: 't1', title: 'Training certificate for Jordan Ellis', category: 'Staff orientation', status: 'Open', assignee: 'Jordan Ellis', due_date: dayOffset(0), evidence_name: 'training-certificate.pdf', evidence_path: 'home/t1/training-certificate.pdf' };
+  const picked = selectEvidenceRecords({ included: [overdueUnrelated, dueSoonTraining] }, 'What does the training certificate say?');
+  assert.equal(picked[0].id, 't1', 'the record the question asks about is read first, even though the other is overdue');
+  assert.equal(picked.length, 2);
+});
+test('selectEvidenceRecords reads records sharing one file only once', () => {
+  const shared = 'home/shared/packet.pdf';
+  const records = [
+    { id: 's1', title: 'Behavior tracking', category: 'Residents', status: 'Open', assignee: 'Owner', due_date: dayOffset(-5), evidence_name: 'packet.pdf', evidence_path: shared },
+    { id: 's2', title: 'Incident report', category: 'Residents', status: 'Open', assignee: 'Owner', due_date: dayOffset(-4), evidence_name: 'packet.pdf', evidence_path: shared },
+    { id: 's3', title: 'Progress notes', category: 'Residents', status: 'Open', assignee: 'Owner', due_date: dayOffset(-3), evidence_name: 'packet.pdf', evidence_path: shared },
+    { id: 's4', title: 'Training certificate', category: 'Staff orientation', status: 'Open', assignee: 'Owner', due_date: dayOffset(0), evidence_name: 'training-certificate.pdf', evidence_path: 'home/s4/training-certificate.pdf' },
+    { id: 's5', title: 'Shift note', category: 'Medication records', status: 'Open', assignee: 'Owner', due_date: dayOffset(1), evidence_name: 'shift-note.pdf', evidence_path: 'home/s5/shift-note.pdf' },
+  ];
+  const picked = selectEvidenceRecords({ included: records }, 'Review the fictional home.');
+  const paths = picked.map((r) => r.evidence_path);
+  assert.equal(new Set(paths).size, paths.length, 'no evidence file is read twice in one turn');
+  assert.equal(picked.filter((r) => r.evidence_path === shared).length, 1, 'three records sharing one file use one slot');
+  assert.equal(picked.length, 3, 'the freed slots go to other files, still capped at three');
+});
 test('buildEvidenceContext quotes excerpts with source and truncation, and reports unread files', () => {
   const context = buildEvidenceContext(evidenceFixture());
   assert.match(context, /Resolve shift documentation exception \(shift-note\.pdf, 2 pages, extracted text\)/);
@@ -286,15 +308,29 @@ test('buildEvidenceContext quotes excerpts with source and truncation, and repor
 });
 test('summarizeEvidence counts read files and lists unread ones without file text', () => {
   const summary = summarizeEvidence(evidenceFixture());
-  assert.deepEqual(summary, { requested: 2, read: 1, totalChars: evidenceFixture()[0].text.length, truncated: false, unavailable: [{ title: 'Review service-plan signatures', reason: 'Image evidence needs OCR and was not read in this version.' }] });
-  assert.deepEqual(summarizeEvidence([]), { requested: 0, read: 0, totalChars: 0, truncated: false, unavailable: [] });
+  assert.deepEqual(summary, { requested: 2, read: 1, totalUnique: 0, totalChars: evidenceFixture()[0].text.length, truncated: false, unavailable: [{ title: 'Review service-plan signatures', reason: 'Image evidence needs OCR and was not read in this version.' }] });
+  assert.deepEqual(summarizeEvidence([]), { requested: 0, read: 0, totalUnique: 0, totalChars: 0, truncated: false, unavailable: [] });
+});
+test('summarizeEvidence counts unique files among the records reviewed', () => {
+  const shared = 'home/shared/packet.pdf';
+  const selection = { included: [
+    { id: 's1', title: 'Behavior tracking', evidence_name: 'packet.pdf', evidence_path: shared },
+    { id: 's2', title: 'Incident report', evidence_name: 'packet.pdf', evidence_path: shared },
+    { id: 's3', title: 'Progress notes', evidence_name: 'packet.pdf', evidence_path: shared },
+    { id: 's4', title: 'Training certificate', evidence_name: 'training-certificate.pdf', evidence_path: 'home/s4/training-certificate.pdf' },
+    { id: 's5', title: 'No evidence here', evidence_name: null, evidence_path: null },
+  ] };
+  const summary = summarizeEvidence(evidenceFixture(), selection);
+  assert.equal(summary.totalUnique, 2, 'three records sharing one file count as one unique file');
 });
 test('runManager gives Dawit and Meron the evidence excerpts, not other specialists', async () => {
   const client = mockDocumentClient();
   const records = fixtureRecords();
   const evidence = evidenceFixture();
   const result = await runManager(client, { homeId: valid.homeId, message: 'Fictional example: Staff A is missing a training certificate and Sample Resident B has an unsigned plan. Ask Selam and Meron to review their areas, then give me a prioritized follow-up plan.', history: [] }, () => {}, undefined, records, { evidence });
-  assert.deepEqual(result.evidenceUsed, { requested: 2, read: 1, totalChars: evidence[0].text.length, truncated: false, unavailable: [{ title: 'Review service-plan signatures', reason: 'Image evidence needs OCR and was not read in this version.' }] });
+  const reviewedSelection = selectRecords(records, 'Fictional example: Staff A is missing a training certificate and Sample Resident B has an unsigned plan. Ask Selam and Meron to review their areas, then give me a prioritized follow-up plan.');
+  const expectedUnique = new Set(reviewedSelection.included.filter((r) => r.evidence_path && r.evidence_name).map((r) => r.evidence_path)).size;
+  assert.deepEqual(result.evidenceUsed, { requested: 2, read: 1, totalUnique: expectedUnique, totalChars: evidence[0].text.length, truncated: false, unavailable: [{ title: 'Review service-plan signatures', reason: 'Image evidence needs OCR and was not read in this version.' }] });
   const combineCall = client.calls.find((c) => c.model === MUSE_MODELS.manager);
   const combineInput = JSON.parse(combineCall.input);
   assert.match(combineInput.evidenceContext, /Fictional shift note: Sample Resident B/);
@@ -308,7 +344,7 @@ test('runManager gives Dawit and Meron the evidence excerpts, not other speciali
 test('runManager without evidence reports zero evidence used and no excerpt', async () => {
   const client = mockDocumentClient();
   const result = await runManager(client, { homeId: valid.homeId, message: 'Hello, what can you do?', history: [] });
-  assert.deepEqual(result.evidenceUsed, { requested: 0, read: 0, totalChars: 0, truncated: false, unavailable: [] });
+  assert.deepEqual(result.evidenceUsed, { requested: 0, read: 0, totalUnique: 0, totalChars: 0, truncated: false, unavailable: [] });
   const combineCall = client.calls.find((c) => c.model === MUSE_MODELS.manager);
   assert.equal(JSON.parse(combineCall.input).evidenceContext, '');
 });

@@ -64,6 +64,23 @@ test('extractEvidenceText reports a scanned image-only PDF as empty, not as read
   assert.match(result.reason, /no extractable text layer/);
 });
 
+test('extractEvidenceText reports garbled PDF text as unreadable, not as read', async () => {
+  const gibberish = 'Xqzt Bplm Wkrj Zq9x Mpl2 Qrz7 Tvbn Kxpl Jqzw 9Bnm Vbgt Xplq Mznk Rqtx Bnmv Lkqw Pzxm Wvbn Qxzk Tmpl Nqwb Zxpl Kqmt Vbzx Jmpl Qwzx Xbnm Rplk Tqzw Mvbn';
+  const bytes = pdfWithStream(`BT /F1 12 Tf 72 720 Td (${gibberish}) Tj ET`);
+  const result = await extractEvidenceText(bytes, 'application/pdf');
+  assert.equal(result.status, 'unreadable');
+  assert.equal(result.text, '');
+  assert.match(result.reason, /not be read as legible text/);
+});
+
+test('extractEvidenceText still reads a drug list with few common words', async () => {
+  const list = 'Metformin 500mg twice daily Lisinopril 10mg once daily Atorvastatin 20mg nightly Amlodipine 5mg morning Metformin 500mg twice daily Lisinopril 10mg once daily Atorvastatin 20mg nightly Amlodipine 5mg morning';
+  const bytes = pdfWithStream(`BT /F1 12 Tf 72 720 Td (${list}) Tj ET`);
+  const result = await extractEvidenceText(bytes, 'application/pdf');
+  assert.equal(result.status, 'ok');
+  assert.match(result.text, /Metformin/);
+});
+
 test('extractEvidenceText rejects a non-PDF, an oversized file, and an empty file', async () => {
   const notPdf = await extractEvidenceText(enc.encode('not a pdf at all'), 'application/pdf');
   assert.equal(notPdf.status, 'invalid');
