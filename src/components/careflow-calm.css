@@ -128,7 +128,7 @@ body:has(.ct-shell)>.cf-preview-banner{display:none}
 .calm-careflow .ct-shell.cf-shell .ct-attention h2{font-size:19px;font-weight:600;color:var(--cf-ink)}
 .calm-careflow .ct-shell.cf-shell .ct-count{background:#edf4ef;color:#427563;border-radius:8px;font-weight:600}
 .calm-careflow .ct-shell.cf-shell .ct-tabs{gap:6px}
-.calm-careflow .ct-shell.cf-shell .ct-tabs button{border-radius:9px;border-color:#e1e8e3;min-height:42px;font-size:12px}
+.calm-careflow .ct-shell.cf-shell .ct-tabs button{border-radius:9px;border-color:#e1e8e3;min-height:44px;font-size:12px}
 .calm-careflow .ct-shell.cf-shell .ct-tabs button[aria-pressed=true]{background:#e6f0ea;color:#315e4c;border-color:#ccdcd0}
 .calm-careflow .ct-shell.cf-shell .ct-tabs i{background:#a33e50;width:5px;height:5px}
 .calm-careflow .ct-shell.cf-shell .ct-warning{color:#a33e50}
@@ -341,3 +341,19 @@ body:has(.ct-shell)>.cf-preview-banner{display:none}
 .calm-careflow .ct-shell.cf-shell .cf-quickbooks tbody th{font-weight:500;color:#355247}
 .calm-careflow .ct-shell.cf-shell .cf-quickbooks tbody tr:last-child :is(th,td){border-bottom:0}
 @media(max-width:440px){.calm-careflow .ct-shell.cf-shell .cf-quickbooks-actions>*{width:100%;text-align:center}.calm-careflow .ct-shell.cf-shell .cf-quickbooks table{min-width:280px}.calm-careflow .ct-shell.cf-shell .cf-quickbooks :is(th,td){padding:11px 9px}}
+
+/* UI/UX refresh: dashboard mobile nav, active state, overdue emphasis, touch targets (feat/ui-ux-landing-dashboard). */
+.calm-careflow .ct-shell.cf-shell .cf-nav .cf-nav-link.active{box-shadow:inset 3px 0 0 #287c80}
+.calm-careflow .ct-shell.cf-shell .cf-nav-more--active>summary{background:#dcebe1;color:#235d50;font-weight:700}
+.calm-careflow .ct-shell.cf-shell .ct-count--alert{background:#faeaed;color:#963c4e}
+.calm-careflow .ct-shell.cf-shell .cf-record--overdue{background:#fdf7f8;box-shadow:inset 3px 0 0 #a33e50;border-radius:0 10px 10px 0}
+@media(max-width:1024px){.calm-careflow .ct-shell.cf-shell .cf-sidebar>.cf-nav-close{width:44px;height:44px}}
+@media(max-width:760px){
+ .calm-careflow .ct-shell.cf-shell .ct-icon-button{min-width:44px;min-height:44px}
+ .calm-careflow .ct-shell.cf-shell .ct-brand .ct-icon-button{min-width:44px}
+ .calm-careflow .ct-shell.cf-shell .ct-location{min-height:44px}
+ .calm-careflow .ct-shell.cf-shell .ct-search{min-height:44px}
+ .calm-careflow .ct-shell.cf-shell .cf-topbar{grid-template-rows:44px 44px;height:calc(118px + env(safe-area-inset-top,0px));padding-top:calc(10px + env(safe-area-inset-top,0px))}
+ .calm-careflow .ct-shell.cf-shell .cf-main{padding-top:calc(118px + env(safe-area-inset-top,0px))}
+ .calm-careflow .ct-shell.cf-shell .cf-avatar,.calm-careflow .ct-shell.cf-shell .cf-topbar .cf-avatar{width:44px;height:44px}
+}
